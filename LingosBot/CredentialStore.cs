@@ -44,7 +44,8 @@ internal sealed class CredentialStore
             credentials = new AppCredentials(stored.Email.Trim(), password);
             return true;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or CryptographicException or FormatException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or JsonException or CryptographicException
+            or FormatException or NotSupportedException or PlatformNotSupportedException)
         {
             Console.WriteLine($"Could not load saved credentials: {ex.Message}");
             return false;
@@ -69,6 +70,12 @@ internal sealed class CredentialStore
 
         var json = JsonSerializer.Serialize(payload, _serializerOptions);
         File.WriteAllText(_filePath, json, Encoding.UTF8);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            // The saved password is only base64-obfuscated here, so keep the file owner-only (0600).
+            File.SetUnixFileMode(_filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     public void Delete()

@@ -1,6 +1,6 @@
 # LingosBot
 
-A Windows desktop bot that automates lessons on [lingos.pl](https://lingos.pl) using Selenium and Google Chrome. It logs in, learns your vocabulary from your *Zestawy*, and auto-completes lessons. Before each lesson it automatically picks or continues a **Wyzwania** (challenge), preferring the one worth the most points.
+A Windows and Linux bot that automates lessons on [lingos.pl](https://lingos.pl) using Selenium and headless Google Chrome, on the desktop or unattended on a server. It logs in, learns your vocabulary from your *Zestawy*, and auto-completes lessons. Before each lesson it automatically picks or continues a **Wyzwania** (challenge), preferring the one worth the most points.
 
 This repository contains the **source code** — you build the program yourself with one command (see below).
 
@@ -26,7 +26,7 @@ You don't have to install Chrome yourself: Selenium Manager downloads a matching
 
 ## First run
 
-1. It asks for your lingos.pl email & password (stored **encrypted** on your own PC).
+1. It asks for your lingos.pl email & password (stored on your own PC — see Notes).
 2. You pick what to run from the menu.
 
 ## Menu
@@ -52,6 +52,6 @@ Chrome runs **headless** (no window) and **muted**, and each word is streamed to
 
 ## Notes
 
-- Credentials are stored locally in `credentials.json` (and `credentials-2.json` for the second account), encrypted with Windows DPAPI, and are **never** committed to this repo.
-- On failure the bot writes the page HTML, a screenshot and the stack trace to a `diagnostics/` folder next to the exe.
+- Credentials are stored locally in `credentials.json` (and `credentials-2.json` for the second account), and are **never** committed to this repo. On Windows they are encrypted with DPAPI (current user). On Linux they are only base64-encoded — not encryption — so `Save` restricts each file to its owner (mode 0600) on POSIX.
+- On failure the bot writes an error file with the stack trace (plus the page HTML and a screenshot when Chrome had started) to a `diagnostics/` folder next to the exe.
 - This is a personal / educational project. Automating a third-party website may conflict with its terms of service — use responsibly and at your own risk.

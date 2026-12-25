@@ -7,6 +7,11 @@ internal static class Program
     private static int Main()
     {
         Console.OutputEncoding = Encoding.UTF8;
+
+        // Tee every console line into diagnostics/run-<stamp>.log: a failed run leaves a
+        // full transcript behind, not just whatever the console happened to show.
+        using var transcript = RunTranscript.Start();
+
         Console.WriteLine("LingosBot");
         Console.WriteLine("Automates lessons on lingos.pl using Selenium and Google Chrome.");
         Console.WriteLine();
@@ -20,10 +25,11 @@ internal static class Program
         EnsureCredentialsExist(credentialStore);
 
         // Server: skip the menu and always run Modified mode (both accounts), then exit.
-        RunBotAction(config, credentialStore, browserFactory, bot => bot.RunModified(
+        // The exit code reports whether the run finished, so cron and systemd can see a failure.
+        var succeeded = RunBotAction(config, credentialStore, browserFactory, bot => bot.RunModified(
             secondaryStore,
             () => PromptForCredentials(allowBack: false, "the SECOND account")!));
-        return 0;
+        return succeeded ? 0 : 1;
     }
 
     private static int RunMainMenu(
@@ -86,17 +92,18 @@ internal static class Program
         }
     }
 
-    private static void RunBotAction(
+    /// <summary>Runs one bot action and reports whether it finished without an error.</summary>
+    private static bool RunBotAction(
         AppConfig config,
         CredentialStore credentialStore,
         BrowserFactory browserFactory,
-        Action<LingosBot> action)
+        Func<LingosBot, bool> action)
     {
         var bot = new LingosBot(config, browserFactory, credentialStore, () => PromptForCredentials(allowBack: false)!);
 
         try
         {
-            action(bot);
+            return action(bot);
         }
         catch (Exception ex)
         {
@@ -104,6 +111,7 @@ internal static class Program
             Console.WriteLine($"Something went wrong: {ex.Message}");
             Console.WriteLine(
                 $"If Chrome had started, the full error, the page and a screenshot are in {Path.Combine(AppContext.BaseDirectory, "diagnostics")}.");
+            return false;
         }
     }
 
@@ -256,5 +264,81 @@ internal static class Program
         }
 
         return builder.ToString();
+    }
+
+    // --- Run transcript --------------------------------------------------
+
+    /// <summary>
+    /// Tees every console line to the real console and to the run's log file, so a failed run
+    /// leaves a full transcript behind. One file per process; <see cref="Dispose"/> restores
+    /// the console and flushes the file.
+    /// </summary>
+    private sealed class RunTranscript : TextWriter
+    {
+        private readonly TextWriter _console;
+        private readonly StreamWriter _file;
+
+        private RunTranscript(TextWriter console, StreamWriter file)
+        {
+            _console = console;
+            _file = file;
+        }
+
+        /// <summary>Redirects console output into the run log and returns the transcript to dispose at exit.</summary>
+        public static RunTranscript Start()
+        {
+            var folder = Path.Combine(AppContext.BaseDirectory, "diagnostics");
+            Directory.CreateDirectory(folder);
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var console = Console.Out;
+            var file = new StreamWriter(
+                Path.Combine(folder, $"run-{stamp}.log"), append: false, new UTF8Encoding(false));
+            var transcript = new RunTranscript(console, file);
+            Console.SetOut(transcript);
+            return transcript;
+        }
+
+        public override Encoding Encoding => _console.Encoding;
+
+        public override void Write(char value)
+        {
+            _console.Write(value);
+            _file.Write(value);
+        }
+
+        public override void Write(string? value)
+        {
+            _console.Write(value);
+            _file.Write(value);
+        }
+
+        public override void WriteLine()
+        {
+            _console.WriteLine();
+            _file.WriteLine();
+        }
+
+        public override void WriteLine(string? value)
+        {
+            _console.WriteLine(value);
+            _file.WriteLine(value);
+        }
+
+        public override void Flush()
+        {
+            _console.Flush();
+            _file.Flush();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Console.SetOut(_console);
+                _file.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 }

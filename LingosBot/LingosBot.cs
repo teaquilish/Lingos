@@ -31,54 +31,58 @@ internal sealed class LingosBot
     }
 
     /// <summary>The <c>[number]</c> menu option: that many lessons on the class that is already selected.</summary>
-    public void Run(int lessonCount)
+    public bool Run(int lessonCount)
     {
-        RunAccount(_credentialStore, _credentialPrompt, "your account", (page, _) =>
+        return RunAccount(_credentialStore, _credentialPrompt, "your account", (page, _) =>
         {
             RunLessons(page, lessonCount, CurrentClassName);
             Console.WriteLine("All requested lessons were completed.");
         });
     }
 
-    public void RunUsual()
+    public bool RunUsual()
     {
         Console.WriteLine("=== Usual mode: your account, all classes ===");
-        RunEveryClassForAccount(_credentialStore, _credentialPrompt, "your account");
+        return RunEveryClassForAccount(_credentialStore, _credentialPrompt, "your account");
     }
 
-    public void RunModified(CredentialStore secondaryStore, Func<AppCredentials> secondaryPrompt)
+    public bool RunModified(CredentialStore secondaryStore, Func<AppCredentials> secondaryPrompt)
     {
         Console.WriteLine("=== Modified mode: account 1 of 2 ===");
-        RunEveryClassForAccount(_credentialStore, _credentialPrompt, "account 1");
+        var firstSucceeded = RunEveryClassForAccount(_credentialStore, _credentialPrompt, "account 1");
         Console.WriteLine();
         Console.WriteLine("=== Modified mode: account 2 of 2 ===");
-        RunEveryClassForAccount(secondaryStore, secondaryPrompt, "account 2");
+        var secondSucceeded = RunEveryClassForAccount(secondaryStore, secondaryPrompt, "account 2");
         Console.WriteLine();
         Console.WriteLine("Modified mode finished (both accounts).");
+        return firstSucceeded && secondSucceeded;
     }
 
-    private void RunEveryClassForAccount(CredentialStore store, Func<AppCredentials> prompt, string label)
+    private bool RunEveryClassForAccount(CredentialStore store, Func<AppCredentials> prompt, string label)
         => RunAccount(store, prompt, label, (page, credentials) => RunEveryClass(page, credentials, label));
 
     /// <summary>
     /// Starts Chrome, signs in to one account and hands the signed-in page to <paramref name="work"/>.
     /// Every menu option goes through here, so they all stop on the daily limit, report errors and
     /// save diagnostics the same way. An error ends this account only, so Modified mode still moves
-    /// on to the second account.
+    /// on to the second account. Returns whether this account finished without an error: the daily
+    /// limit is a normal stop and counts as success; anything else that throws is a failure.
     /// </summary>
-    private void RunAccount(
+    private bool RunAccount(
         CredentialStore store,
         Func<AppCredentials> prompt,
         string label,
         Action<PageAgent, AppCredentials> work)
     {
-        var credentials = ResolveCredentials(store, prompt);
         var total = Stopwatch.StartNew();
         _completedLessons = 0;
         IWebDriver? driver = null;
 
         try
         {
+            _step = $"loading credentials for {label}";
+            var credentials = ResolveCredentials(store, prompt);
+
             Console.WriteLine($"Starting Google Chrome for {label}...");
             _step = $"starting Chrome for {label}";
             driver = _browserFactory.Create(_config);
@@ -88,15 +92,18 @@ internal sealed class LingosBot
             credentials = LoginWithRetry(new LoginService(page), credentials, store, prompt);
 
             work(page, credentials);
+            return true;
         }
         catch (LessonLimitReachedException ex)
         {
             Console.WriteLine($"{ex.Message} Stopping {label} after {_completedLessons} lesson(s) in this run.");
+            return true;
         }
-        catch (Exception ex) when (driver is not null)
+        catch (Exception ex)
         {
             Console.WriteLine($"Error during {label} while {_step}: {ex.Message}");
             SaveDiagnostics(driver, ex, _step);
+            return false;
         }
         finally
         {
@@ -212,7 +219,12 @@ internal sealed class LingosBot
         }
     }
 
-    private static void SaveDiagnostics(IWebDriver driver, Exception exception, string step)
+    /// <summary>
+    /// Writes the run's error file, and with it the page dump and screenshot when Chrome exists.
+    /// The driver may be null (a start-up failure happens before Chrome exists), so the error
+    /// file alone is still written: every failed run leaves a trace.
+    /// </summary>
+    private static void SaveDiagnostics(IWebDriver? driver, Exception exception, string step)
     {
         try
         {
@@ -225,19 +237,41 @@ internal sealed class LingosBot
             File.WriteAllText(
                 errorFile,
                 $"Timestamp: {DateTime.Now:O}{Environment.NewLine}Step: {step}{Environment.NewLine}"
-                + $"Url: {driver.Url}{Environment.NewLine}Error: {exception}");
+                + $"Url: {DescribeUrl(driver)}{Environment.NewLine}Error: {exception}");
 
-            File.WriteAllText(Path.Combine(folder, $"page-{stamp}.html"), driver.PageSource);
-            if (driver is ITakesScreenshot screenshotTaker)
+            if (driver is not null)
             {
-                screenshotTaker.GetScreenshot().SaveAsFile(Path.Combine(folder, $"page-{stamp}.png"));
+                File.WriteAllText(Path.Combine(folder, $"page-{stamp}.html"), driver.PageSource);
+                if (driver is ITakesScreenshot screenshotTaker)
+                {
+                    screenshotTaker.GetScreenshot().SaveAsFile(Path.Combine(folder, $"page-{stamp}.png"));
+                }
             }
 
-            Console.WriteLine($"Diagnostics (error, page and screenshot) saved to: {errorFile}");
+            var saved = driver is not null ? "error, page and screenshot" : "error";
+            Console.WriteLine($"Diagnostics ({saved}) saved to: {errorFile}");
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Could not save diagnostics: {ex.Message}");
+        }
+    }
+
+    /// <summary>The page URL for the error file, or a plain note when Chrome is absent or not answering.</summary>
+    private static string DescribeUrl(IWebDriver? driver)
+    {
+        if (driver is null)
+        {
+            return "(browser had not started)";
+        }
+
+        try
+        {
+            return driver.Url;
+        }
+        catch (WebDriverException)
+        {
+            return "(browser stopped responding)";
         }
     }
 
